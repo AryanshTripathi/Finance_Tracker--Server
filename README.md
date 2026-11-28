@@ -68,6 +68,6 @@ An incoming Telegram message has no built-in marker saying what it's "about" —
 
 ### Still open / deferred
 - [ ] Transactional outbox vs accept-dual-write-risk for the Gmail service's DB-write + RabbitMQ-publish step — discussed at length, not yet decided.
-- [ ] `GmailPollingService` and the RabbitMQ exchange/queue/DLX topology between the two services — not yet built.
+- [ ] `GmailHandlerService` and the RabbitMQ exchange/queue/DLX topology between the two services — not yet built.
 - [ ] Web UI (or API-only) flow for entering the Telegram link code — not yet decided/built.
 - [ ] Service C (forgotten/malformed reminder service) — see section above; parked until A and B are done.
