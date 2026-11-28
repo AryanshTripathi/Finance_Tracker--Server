@@ -1,15 +1,24 @@
 package com.financetracker.gmail.service;
 
+import com.financetracker.core.dto.TransactionIngestedEvent;
+import com.financetracker.core.model.OutboxEvent;
+import com.financetracker.core.model.Transaction;
+import com.financetracker.core.repository.OutboxRepository;
+import com.financetracker.core.repository.TransactionRepository;
 import com.financetracker.gmail.GmailClient;
 import com.financetracker.gmail.dto.GmailMessageRef;
 import com.financetracker.gmail.dto.GmailMessageResponse;
 import com.financetracker.parser.EmailContentRecord;
 import com.financetracker.parser.ParsedTransactionRecord;
 import com.financetracker.parser.TransactionEmailParser;
+import org.springframework.boot.jackson.autoconfigure.JacksonProperties;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -19,10 +28,22 @@ import java.util.UUID;
 public class GmailProcessorService {
     private final GmailClient gmailClient;
     private final TransactionEmailParser transactionEmailParser;
+    private final TransactionRepository transactionRepository;
+    private final ObjectMapper objectMapper;
+    private final OutboxRepository outboxRepository;
 
-    public GmailProcessorService(GmailClient gmailClient, TransactionEmailParser transactionEmailParser) {
+    public GmailProcessorService(
+            GmailClient gmailClient,
+            TransactionEmailParser transactionEmailParser,
+            TransactionRepository transactionRepository,
+            ObjectMapper objectMapper,
+            OutboxRepository outboxRepository)
+    {
         this.gmailClient = gmailClient;
         this.transactionEmailParser = transactionEmailParser;
+        this.transactionRepository = transactionRepository;
+        this.objectMapper = objectMapper;
+        this.outboxRepository = outboxRepository;
     }
 
     public void process(UUID userId, String accessToken, GmailMessageRef messageRef) {
@@ -50,6 +71,14 @@ public class GmailProcessorService {
         if(parsedTransactionDetails.isPresent()) {
             // Create a new transaction record
             // Publish it to rabbitmq
+            Transaction transaction = buildTransaction(userId, parsedTransactionDetails.get());
+            Transaction savedTransaction = transactionRepository.save(transaction);
+            TransactionIngestedEvent event = new TransactionIngestedEvent(userId, savedTransaction.getId());
+            OutboxEvent outboxRecord = new OutboxEvent();
+            outboxRecord.setEventType("GMAIL_TRANSACTION_INGESTED");
+            outboxRecord.setPublished(false);
+            outboxRecord.setPayload(objectMapper.writeValueAsString(event));
+            outboxRepository.save(outboxRecord);
         } else {
             // Add some logging + Add for retry
         }
@@ -102,5 +131,23 @@ public class GmailProcessorService {
 
     private String decodeBase64Url(String data) {
         return new String(Base64.getUrlDecoder().decode(data), StandardCharsets.UTF_8);
+    }
+
+    private Transaction buildTransaction(UUID userId, ParsedTransactionRecord details) {
+        Transaction transaction = new Transaction();
+        transaction.setUserId(userId);
+        transaction.setAmount(details.amount());
+        transaction.setCurrency(details.currency());
+        transaction.setCounterParty(details.merchant());
+        transaction.setType(details.type());
+        transaction.setExternalRefId(details.externalRefId());
+        transaction.setSource("GMAIL");
+        transaction.setCategorizationStatus(Transaction.CategorizationStatus.UNCATEGORIZED);
+
+        ZonedDateTime zonedTransactionDate = details.transactionDate().atZone(ZoneId.of("Asia/Kolkata"));
+        transaction.setTransactionDate(zonedTransactionDate.toLocalDate());
+        transaction.setTransactionTimestamp(zonedTransactionDate.toOffsetDateTime());
+
+        return transaction;
     }
 }

@@ -19,6 +19,6 @@ public class DebugController {
 
     @PostMapping("/debug/publish")
     void publishRabbitmqMessage(@RequestBody TransactionIngestedEvent eventPayload) {
-        rabbitmqService.publishIngestedTransaction(eventPayload);
+        rabbitmqService.publishEvent(eventPayload);
     }
 }
