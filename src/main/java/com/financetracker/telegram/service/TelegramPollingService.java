@@ -77,6 +77,7 @@ public class TelegramPollingService {
             userRepository.save(user);
             telegramLinkRepository.delete(link);
             telegramClient.sendMessage(link.getChatId(), AUTH_SUCCESS_MSG, null);
+            backfillPendingTransactions(userId, link.getChatId());
             return true;
         } else {
             throw new CodeExpiredException();
@@ -111,28 +112,16 @@ public class TelegramPollingService {
         User user = userRepository.findById(userId).orElseThrow(UserNotRegisteredException::new);
         Long chatId = user.getTelegramChatId();
         if(chatId == null) {
-            throw new UserNotLinkedException();
+            // throw new UserNotLinkedException();
+            // Throwing was causing rabbitmq to retry 3 times without ever succeeding, preventing it
+            return;
         }
         List<Category> categories = categoryRepository.findByUserIdOrIsDefaultTrue(userId);
         Transaction transaction = transactionRepository.findById(transactionId).orElseThrow(
                 () -> new TransactionNotFoundException(transactionId)
         );
 
-        TelegramMessageRequest messageRequest = generateNewCategorizationMessage(chatId, transaction, categories);
-        TelegramMessageResponse messageSendResponse = telegramClient.sendMessage(messageRequest);
-        // Add logging for response
-        if(!messageSendResponse.ok()) {
-            // ADD LOGGING
-            throw new TelegramSendMessageException();
-        }
-
-        Long messageId = messageSendResponse.result().messageId();
-
-        transaction.setCategorizationStatus(Transaction.CategorizationStatus.NOTIFIED);
-        transactionRepository.save(transaction);
-
-        TelegramMessageTransaction messageTransactionRecord = new TelegramMessageTransaction(chatId, messageId, transactionId);
-        telegramMessageTransactionRepository.save(messageTransactionRecord);
+        sendCategorizationMessage(userId, chatId, transaction);
     }
 
     /// Can we use threads to start processing of multiple results simultaneously
@@ -285,6 +274,32 @@ public class TelegramPollingService {
         // TODO: Add logging
     }
 
+    private void sendCategorizationMessage(UUID userId, Long chatId, Transaction transaction) {
+        List<Category> categories = categoryRepository.findByUserIdOrIsDefaultTrue(userId);
+        TelegramMessageRequest messageRequest = generateNewCategorizationMessage(chatId, transaction, categories);
+        TelegramMessageResponse messageSendResponse = telegramClient.sendMessage(messageRequest);
+        if(!messageSendResponse.ok()) {
+            throw new TelegramSendMessageException();
+        }
+
+        Long messageId = messageSendResponse.result().messageId();
+        transaction.setCategorizationStatus(Transaction.CategorizationStatus.NOTIFIED);
+        transactionRepository.save(transaction);
+
+        TelegramMessageTransaction record = new TelegramMessageTransaction(chatId, messageId, transaction.getId());
+        telegramMessageTransactionRepository.save(record);
+    }
+
+    private void backfillPendingTransactions(UUID userId, Long chatId) {
+        List<Transaction> pendingTractions = transactionRepository.findByUserIdAndCategorizationStatus(
+                userId, Transaction.CategorizationStatus.UNCATEGORIZED
+        );
+
+        for(Transaction transaction : pendingTractions) {
+            sendCategorizationMessage(userId, chatId, transaction);
+        }
+    }
+
     private String generateCode() {
         int number = RANDOM.nextInt(900_000) + 100_000; // 100000..999999
         return String.valueOf(number);
@@ -298,11 +313,11 @@ public class TelegramPollingService {
 
               Amount: %s %s
               Type: %s
-              Receiver: Amazon
+              Receiver: %s
               Date: %s
 
               Please select a category for this transaction 👇
-              """.formatted(transaction.getCurrency(), transaction.getAmount(), type, transaction.getTransactionDate());
+              """.formatted(transaction.getCurrency(), transaction.getAmount(), type, transaction.getCounterParty(), transaction.getTransactionDate());
         InlineKeyboardMarkup categoryButtons = buildCategoryButtons(transaction.getId(), existingCategories);
         return new TelegramMessageRequest(chatId, textMessage, categoryButtons);
     }

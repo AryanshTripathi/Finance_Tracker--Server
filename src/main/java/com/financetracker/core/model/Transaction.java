@@ -32,6 +32,7 @@ public class Transaction {
     private String description;
     private String source;
     private String externalRefId;
+    private String counterParty;
 
     @Enumerated(EnumType.STRING)
     private TransactionType type;
@@ -45,5 +46,24 @@ public class Transaction {
     private Instant createdAt;
     @UpdateTimestamp
     private Instant updatedAt;
+
+    public Transaction() {}
+
+    public Transaction(BigDecimal amount,
+                       String currency,
+                       LocalDate transactionDate,
+                       String counterParty,
+                       String externalRefId,
+                       TransactionType type,
+                       String source)
+    {
+        this.amount = amount;
+        this.currency = currency;
+        this.transactionDate = transactionDate;
+        this.counterParty = counterParty;
+        this.externalRefId = externalRefId;
+        this.type = type;
+        this.source = source;
+    }
 
 }
