@@ -1,7 +1,7 @@
 package com.financetracker.gmail;
 
 
-import com.financetracker.gmail.dto.GmailTokenResponse;
+import com.financetracker.gmail.dto.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -10,6 +10,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.net.URI;
 import java.util.HashMap;
 import java.util.UUID;
 
@@ -18,8 +19,9 @@ public class GmailClient {
     private final String clientId;
     private final String clientSecret;
     private final String redirectUri;
-    private static final String SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
     private final RestClient restClient = RestClient.builder().build();
+    private static final String SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+    private static final String GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 
     public GmailClient(@Value("${gmail.client-id}") String clientId,
                        @Value("${gmail.client-secret}") String clientSecret,
@@ -55,5 +57,76 @@ public class GmailClient {
                 .body(requestBody)
                 .retrieve()
                 .body(GmailTokenResponse.class);
+    }
+
+    public GmailTokenResponse refreshAccessToken(String refreshToken) {
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("client_id", clientId);
+        form.add("client_secret", clientSecret);
+        form.add("refresh_token", refreshToken);
+        form.add("grant_type", "refresh_token");
+
+        return restClient.post()
+                .uri("https://oauth2.googleapis.com/token")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve()
+                .body(GmailTokenResponse.class);
+    }
+
+    public GmailProfileResponse getProfile(String accessToken) {
+        return restClient.get()
+                .uri(GMAIL_API_BASE + "/profile")
+                .header("Authorization", "Bearer " + accessToken)
+                .retrieve()
+                .body(GmailProfileResponse.class);
+    }
+
+    public GmailHistoryListResponse historyList(String accessToken, String startHistoryId) {
+        URI uri = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/history")
+                .queryParam("startHistoryId", startHistoryId)
+                .encode()
+                .build()
+                .toUri();
+
+        return restClient.get()
+                .uri(uri)
+                .header("Authorization", "Bearer " + accessToken)
+                .retrieve()
+                .body(GmailHistoryListResponse.class);
+    }
+
+    public GmailMessageListResponse messagesList(String accessToken, String query) {
+        return messagesList(accessToken, query, null);
+    }
+
+    public GmailMessageListResponse messagesList(String accessToken, String query, String pageToken) {
+        UriComponentsBuilder builder  = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/messages")
+                .queryParam("q", query);
+        if(pageToken != null) {
+            builder.queryParam("pageToken", pageToken);
+        }
+
+        URI uri = builder.encode().build().toUri();
+
+        return restClient.get()
+                .uri(uri)
+                .header("Authorization", "Bearer " + accessToken)
+                .retrieve()
+                .body(GmailMessageListResponse.class);
+    }
+
+    public GmailMessageResponse getMessage(String accessToken, String messageId) {
+        URI uri = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/messages/" + messageId)
+                .queryParam("format", "full")
+                .encode()
+                .build()
+                .toUri();
+
+        return restClient.get()
+                .uri(uri)
+                .header("Authorization", "Bearer " + accessToken)
+                .retrieve()
+                .body(GmailMessageResponse.class);
     }
 }
