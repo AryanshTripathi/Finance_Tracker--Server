@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,6 +35,12 @@ private final TelegramPollingService telegramPollingService;
         log.info("Linking telegram for user {}", userId);
         boolean isBotInitialized = telegramPollingService.handleTelegramConnection(userId, linkPayload);
         log.info("Telegram link result for user {}: {}", userId, isBotInitialized);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/telegram/link")
+    ResponseEntity<Void> disconnectTelegramBot(@AuthenticationPrincipal UUID userId) {
+        telegramPollingService.unlinkTelegram(userId);
         return ResponseEntity.noContent().build();
     }
 

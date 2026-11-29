@@ -21,6 +21,9 @@ public class GmailSyncState {
     private UUID userId;
     private String historyId;
 
+    /** Last time a poll for this user completed successfully. */
+    private Instant lastSyncedAt;
+
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp

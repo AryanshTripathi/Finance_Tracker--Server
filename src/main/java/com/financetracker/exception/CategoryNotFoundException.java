@@ -7,6 +7,6 @@ public class CategoryNotFoundException extends RuntimeException {
         super(message);
     }
     public CategoryNotFoundException(UUID id) {
-        super("Category not found for Id: + " + id);
+        super("Category not found for Id: " + id);
     }
 }

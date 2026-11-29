@@ -24,6 +24,9 @@ public class OAuthToken {
     @Column(name = "refresh_token")
     private String oAuthRefreshToken;
 
+    /** Address of the linked Gmail inbox. Null for accounts linked before V21. */
+    private String email;
+
     @CreationTimestamp
     Instant createdAt;
     @UpdateTimestamp
