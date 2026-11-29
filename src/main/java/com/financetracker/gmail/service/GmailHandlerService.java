@@ -12,6 +12,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -82,29 +83,26 @@ public class GmailHandlerService {
         String startHistoryId = syncState.getHistoryId();
         GmailHistoryListResponse historyListResponse = gmailClient.historyList(accessToken, startHistoryId);
         String updatedHistoryId = historyListResponse.historyId();
-        syncState.setHistoryId(updatedHistoryId);
-        gmailSyncStateRepository.save(syncState);
 
-//        List<GmailMessageRef> newMessages = new ArrayList<>();
-//        if (historyListResponse.history() != null) {
-//            for (GmailHistoryListResponse.HistoryRecord record : history.history()) {
-//                for (GmailHistoryListResponse.MessageAdded added : record.messagesAdded()) {
-//                    newMessages.add(added.message());
-//                }
-//            }
-//        }
-
-        List<GmailMessageRef> newMessages = historyListResponse.history() != null
-                ? historyListResponse.history().stream()
-                .flatMap(h -> h.messagesAdded().stream())
-                .map(GmailHistoryListResponse.MessageAdded::message)
-                .toList()
-                : List.of();
+        List<GmailMessageRef> newMessages = new ArrayList<>();
+        if (historyListResponse.history() != null) {
+            for (GmailHistoryListResponse.HistoryRecord record : historyListResponse.history()) {
+                if(record.messagesAdded() != null) {
+                    for (GmailHistoryListResponse.MessageAdded added : record.messagesAdded()) {
+                        newMessages.add(added.message());
+                    }
+                }
+            }
+        }
 
         for (GmailMessageRef messageRef : newMessages) {
             messageProcessor.process(userId, accessToken, messageRef);
         }
 
+        // Update historyId only after every mail is processed.
+        // Duplication caused by this is already handled at DB level, so no need to handle here as well
+        syncState.setHistoryId(updatedHistoryId);
+        gmailSyncStateRepository.save(syncState);
     }
 
     private void bootstrapSync(UUID userId, String accessToken, Instant linkedAt) {
@@ -112,11 +110,6 @@ public class GmailHandlerService {
         // FETCH THE PROFILE AND STORE THE UPPER LIMIT FOR BACKFILLING
         GmailProfileResponse profileResponse = gmailClient.getProfile(accessToken);
         Instant profileCapturedAt = Instant.now();
-
-        // SAVE THE PROFILE
-        String historyId = profileResponse.historyId();
-        GmailSyncState syncState = new GmailSyncState(userId, historyId);
-        gmailSyncStateRepository.save(syncState);
 
         // START BACKFILLING
         if(profileCapturedAt.getEpochSecond() == linkedAt.getEpochSecond()) {
@@ -131,6 +124,11 @@ public class GmailHandlerService {
                 messageProcessor.process(userId, accessToken, messageRef);
             }
         }
+
+        // SAVE THE PROFILE
+        String historyId = profileResponse.historyId();
+        GmailSyncState syncState = new GmailSyncState(userId, historyId);
+        gmailSyncStateRepository.save(syncState);
     }
 
     private String refreshAccessToken(String refreshToken) {

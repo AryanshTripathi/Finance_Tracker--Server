@@ -85,6 +85,7 @@ public class GmailClient {
     public GmailHistoryListResponse historyList(String accessToken, String startHistoryId) {
         URI uri = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/history")
                 .queryParam("startHistoryId", startHistoryId)
+                .queryParam("historyTypes", "messageAdded")
                 .encode()
                 .build()
                 .toUri();
