@@ -1,5 +1,7 @@
 package com.financetracker.gmail.service;
 
+import com.financetracker.exception.GmailNotLinkedException;
+import com.financetracker.exception.SyncInProgressException;
 import com.financetracker.gmail.GmailClient;
 import com.financetracker.gmail.dto.*;
 import com.financetracker.gmail.model.GmailSyncState;
@@ -15,7 +17,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class GmailHandlerService {
@@ -25,6 +29,13 @@ public class GmailHandlerService {
     private final GmailProcessorService messageProcessor;
 
     private static final Logger logger = LoggerFactory.getLogger(GmailHandlerService.class);
+
+    /**
+     * Users whose sync is running right now. The scheduler and the "Sync now" endpoint can race;
+     * two concurrent syncs would process the same messages and fight over the history cursor.
+     * In-memory is enough while this runs as a single instance.
+     */
+    private final Set<UUID> syncsInProgress = ConcurrentHashMap.newKeySet();
 
     GmailHandlerService(
             OAuthTokenRepository oAuthTokenRepository,
@@ -59,17 +70,41 @@ public class GmailHandlerService {
         List<OAuthToken> accounts = oAuthTokenRepository.findAll();
         for(OAuthToken account : accounts) {
             try {
-                UUID userId = account.getUserId();
-                Optional<GmailSyncState> syncStateRecord = gmailSyncStateRepository.findByUserId(userId);
-                String accessToken = refreshAccessToken(account.getOAuthRefreshToken());
-                if(syncStateRecord.isPresent()) {
-                    incrementalSync(userId, accessToken, syncStateRecord.get());
-                } else {
-                    bootstrapSync(userId, accessToken, account.getCreatedAt());
+                if(!syncAccount(account)) {
+                    logger.info("Skipping scheduled sync for user {}: a sync is already running", account.getUserId());
                 }
             } catch (Exception e) {
-                logger.error("Exception occurred while fetching syncing mails for account {}", account, e);
+                logger.error("Exception occurred while syncing mails for user {}", account.getUserId(), e);
             }
+        }
+    }
+
+    /** On-demand sync for one user ("Sync now" in the web app). Runs synchronously. */
+    public void syncUser(UUID userId) {
+        OAuthToken account = oAuthTokenRepository.findByUserId(userId)
+                .orElseThrow(() -> new GmailNotLinkedException("Gmail is not linked"));
+        if(!syncAccount(account)) {
+            throw new SyncInProgressException("A sync is already running. Try again in a moment.");
+        }
+    }
+
+    /** @return false if a sync for this user was already in progress (nothing was done). */
+    private boolean syncAccount(OAuthToken account) {
+        UUID userId = account.getUserId();
+        if(!syncsInProgress.add(userId)) {
+            return false;
+        }
+        try {
+            Optional<GmailSyncState> syncStateRecord = gmailSyncStateRepository.findByUserId(userId);
+            String accessToken = refreshAccessToken(account.getOAuthRefreshToken());
+            if(syncStateRecord.isPresent()) {
+                incrementalSync(userId, accessToken, syncStateRecord.get());
+            } else {
+                bootstrapSync(userId, accessToken, account.getCreatedAt());
+            }
+            return true;
+        } finally {
+            syncsInProgress.remove(userId);
         }
     }
 
@@ -88,6 +123,7 @@ public class GmailHandlerService {
 
         // Update historyId only after every mail is processed.
         syncState.setHistoryId(updatedHistoryId);
+        syncState.setLastSyncedAt(Instant.now());
         gmailSyncStateRepository.save(syncState);
     }
 
@@ -112,6 +148,7 @@ public class GmailHandlerService {
         // SAVE THE PROFILE
         String historyId = profileResponse.historyId();
         GmailSyncState syncState = new GmailSyncState(userId, historyId);
+        syncState.setLastSyncedAt(Instant.now());
         gmailSyncStateRepository.save(syncState);
     }
 

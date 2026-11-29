@@ -49,6 +49,7 @@ public class TelegramPollingService {
     private static final String START_CMD = "/start";
     private static final String START_MSG = "Paste this Code on the Web App to validate the chat with the Bot";
     private static final String AUTH_SUCCESS_MSG = "Account Authentication Successful. You will now receive updates about your daily transactions.\nPLEASE READ THE INSTRUCTIONS IN BOT DESCRIPTION FOR BETTER EXPERIENCE";
+    private static final String UNLINKED_MSG = "This chat was disconnected from your Finance Tracker account. Send /start to link it again.";
     private static final String UPDATE_NOT_ALLOWED_MSG = "The Transaction is already categorized. Please update the category from the application";
 
     private static final Pattern CUSTOM_CATEGORY_PATTERN = Pattern.compile("^\\(([a-zA-Z0-9]+)\\)$");
@@ -85,11 +86,35 @@ public class TelegramPollingService {
             user.setTelegramChatId(link.getChatId());
             userRepository.save(user);
             telegramLinkRepository.delete(link);
-            telegramClient.sendMessage(link.getChatId(), AUTH_SUCCESS_MSG, null);
-            backfillPendingTransactions(userId, link.getChatId());
+            // The link is already committed at this point. A Telegram API failure here (outage, bot blocked)
+            // must not turn a successful link into an error response for the web app.
+            try {
+                telegramClient.sendMessage(link.getChatId(), AUTH_SUCCESS_MSG, null);
+                backfillPendingTransactions(userId, link.getChatId());
+            } catch (Exception e) {
+                log.warn("Telegram linked for user {} but post-link messaging failed: {}", userId, e.getMessage());
+            }
             return true;
         } else {
             throw new CodeExpiredException();
+        }
+    }
+
+    public void unlinkTelegram(UUID userId) {
+        User user = userRepository.findById(userId).orElseThrow(() -> new UserNotRegisteredException("User not found"));
+        Long chatId = user.getTelegramChatId();
+        if(chatId == null) {
+            throw new UserNotLinkedException();
+        }
+        user.setTelegramChatId(null);
+        userRepository.save(user);
+        log.info("Telegram unlinked for user {}", userId);
+
+        try {
+            telegramClient.sendMessage(chatId, UNLINKED_MSG, null);
+        } catch (Exception e) {
+            // Courtesy notice only; the unlink itself already succeeded.
+            log.warn("Failed to notify chat {} about unlinking: {}", chatId, e.getMessage());
         }
     }
 

@@ -74,6 +74,18 @@ public class GmailClient {
                 .body(GmailTokenResponse.class);
     }
 
+    /** Revokes the grant at Google so the app disappears from the user's connected apps. */
+    public void revokeToken(String token) {
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("token", token);
+        restClient.post()
+                .uri("https://oauth2.googleapis.com/revoke")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     public GmailProfileResponse getProfile(String accessToken) {
         return restClient.get()
                 .uri(GMAIL_API_BASE + "/profile")
