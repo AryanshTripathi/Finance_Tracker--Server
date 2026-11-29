@@ -56,7 +56,7 @@ public class GmailController {
         Instant from = payload.from();
         Instant to = payload.to();
         boolean isTelegramCategorizationRequired = payload.isTelegramCategorizationRequired();
-        handlerService.fetchGmailInRange(userId, from, to, isTelegramCategorizationRequired);
+        handlerService.processMailInRange(userId, from, to, isTelegramCategorizationRequired);
         return ResponseEntity.status(200).build();
     }
 }

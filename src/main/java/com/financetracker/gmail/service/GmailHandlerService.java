@@ -39,23 +39,18 @@ public class GmailHandlerService {
         this.messageProcessor = gmailProcessorService;
     }
 
-    public void fetchGmailInRange(UUID userId, Instant from, Instant to, boolean sendTelegramMessage) {
-        logger.info("fetchGmailInRange: Fetching gmails of given range");
+    public void processMailInRange(UUID userId, Instant from, Instant to, boolean sendTelegramMessage) {
+        logger.info("processMailInRange: Processing gmails of given range");
         OAuthToken account = oAuthTokenRepository.findByUserId(userId)
                 .orElseThrow(() -> new IllegalStateException("Gmail not linked for User: " + userId));
         String accessToken = refreshAccessToken(account.getOAuthRefreshToken());
 
         String query = "after:" + from.getEpochSecond() + " before:" + to.getEpochSecond();
-        String pageToken = null;
-        do {
-            GmailMessageListResponse response = gmailClient.messagesList(accessToken, query, pageToken);
-            if(response.messages() != null) {
-                for(GmailMessageRef messageRef : response.messages()) {
-                    messageProcessor.process(userId, accessToken, messageRef, sendTelegramMessage);
-                }
-            }
-            pageToken = response.nextPageToken();
-        } while (pageToken != null);
+        List<GmailMessageRef> messageRefs = getMessagesList(accessToken, query);
+
+        for(GmailMessageRef messageRef : messageRefs) {
+            messageProcessor.process(userId, accessToken, messageRef, sendTelegramMessage);
+        }
     }
 
     @Scheduled(fixedDelay = 1000 * 60 * 2L)
@@ -81,26 +76,17 @@ public class GmailHandlerService {
     private void incrementalSync(UUID userId, String accessToken, GmailSyncState syncState) {
         logger.info("Running incremental sync for user {} from history id {}", userId, syncState.getHistoryId());
         String startHistoryId = syncState.getHistoryId();
-        GmailHistoryListResponse historyListResponse = gmailClient.historyList(accessToken, startHistoryId);
-        String updatedHistoryId = historyListResponse.historyId();
 
-        List<GmailMessageRef> newMessages = new ArrayList<>();
-        if (historyListResponse.history() != null) {
-            for (GmailHistoryListResponse.HistoryRecord record : historyListResponse.history()) {
-                if(record.messagesAdded() != null) {
-                    for (GmailHistoryListResponse.MessageAdded added : record.messagesAdded()) {
-                        newMessages.add(added.message());
-                    }
-                }
-            }
-        }
+        HistoryFetchResult historyResult = getHistoryList(accessToken, startHistoryId);
+
+        List<GmailMessageRef> newMessages = historyResult.messages();
+        String updatedHistoryId = historyResult.historyId();
 
         for (GmailMessageRef messageRef : newMessages) {
             messageProcessor.process(userId, accessToken, messageRef);
         }
 
         // Update historyId only after every mail is processed.
-        // Duplication caused by this is already handled at DB level, so no need to handle here as well
         syncState.setHistoryId(updatedHistoryId);
         gmailSyncStateRepository.save(syncState);
     }
@@ -111,19 +97,17 @@ public class GmailHandlerService {
         GmailProfileResponse profileResponse = gmailClient.getProfile(accessToken);
         Instant profileCapturedAt = Instant.now();
 
-        // START BACKFILLING
         if(profileCapturedAt.getEpochSecond() == linkedAt.getEpochSecond()) {
             // Search range is '0', no need to go further
             return;
         }
         String query = "after:" + linkedAt.getEpochSecond() + " before:" + profileCapturedAt.getEpochSecond();
-        GmailMessageListResponse listResponse = gmailClient.messagesList(accessToken, query);
+        List<GmailMessageRef> messageRefs = getMessagesList(accessToken, query);
 
-        if(listResponse.messages() != null) {
-            for(GmailMessageRef messageRef : listResponse.messages()) {
-                messageProcessor.process(userId, accessToken, messageRef);
-            }
+        for(GmailMessageRef messageRef : messageRefs) {
+            messageProcessor.process(userId, accessToken, messageRef);
         }
+
 
         // SAVE THE PROFILE
         String historyId = profileResponse.historyId();
@@ -131,10 +115,53 @@ public class GmailHandlerService {
         gmailSyncStateRepository.save(syncState);
     }
 
+    private List<GmailMessageRef> getMessagesList(
+            String accessToken,
+            String query
+            ) {
+        List<GmailMessageRef> gmailMessages = new ArrayList<>();
+        String pageToken = null;
+
+        do {
+            GmailMessageListResponse response = gmailClient.messagesList(accessToken, query, pageToken);
+            if(response.messages() != null) {
+                gmailMessages.addAll(response.messages());
+            }
+            pageToken = response.nextPageToken();
+        } while (pageToken != null);
+
+        return gmailMessages;
+    }
+
+    private HistoryFetchResult getHistoryList(String accessToken,
+                                              String startHistoryId) {
+        List<GmailMessageRef> gmailMessages = new ArrayList<>();
+        String pageToken = null;
+        String currentHistoryId = startHistoryId;
+        do {
+            GmailHistoryListResponse historyListResponse = gmailClient.historyList(accessToken, startHistoryId, pageToken);
+            currentHistoryId = historyListResponse.historyId();
+
+            if (historyListResponse.history() != null) {
+                for (GmailHistoryListResponse.HistoryRecord record : historyListResponse.history()) {
+                    if(record.messagesAdded() != null) {
+                        for (GmailHistoryListResponse.MessageAdded added : record.messagesAdded()) {
+                            gmailMessages.add(added.message());
+                        }
+                    }
+                }
+            }
+            pageToken = historyListResponse.nextPageToken();
+        } while (pageToken != null);
+        return new HistoryFetchResult(gmailMessages, currentHistoryId);
+    }
+
     private String refreshAccessToken(String refreshToken) {
         logger.info("Refreshing gmail access token");
         GmailTokenResponse response = gmailClient.refreshAccessToken(refreshToken);
         return response.accessToken();
     }
+
+    private record HistoryFetchResult(List<GmailMessageRef> messages, String historyId) {}
 
 }
