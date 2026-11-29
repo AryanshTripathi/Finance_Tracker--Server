@@ -4,6 +4,8 @@ import com.financetracker.config.RabbitmqConfig;
 import com.financetracker.core.dto.TransactionIngestedEvent;
 import com.financetracker.core.model.OutboxEvent;
 import com.financetracker.core.repository.OutboxRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -14,6 +16,8 @@ import java.util.List;
 
 @Service
 public class RabbitmqService {
+    private static final Logger log = LoggerFactory.getLogger(RabbitmqService.class);
+
     private final RabbitTemplate rabbitTemplate;
     private final OutboxRepository outboxRepository;
     private final ObjectMapper objectMapper;
@@ -28,6 +32,8 @@ public class RabbitmqService {
     }
 
     public void publishEvent(TransactionIngestedEvent event) {
+        log.info("Publishing event to exchange {} with routing key {}: {}",
+                RabbitmqConfig.TRANSACTIONS_EXCHANGE, RabbitmqConfig.GMAIL_INGESTED_ROUTING_KEY, event);
         rabbitTemplate.convertAndSend(
                 RabbitmqConfig.TRANSACTIONS_EXCHANGE,
                 RabbitmqConfig.GMAIL_INGESTED_ROUTING_KEY,
@@ -36,9 +42,10 @@ public class RabbitmqService {
 
     @Scheduled(fixedDelay = 1000 * 5L)
     public void publishIngestedTransactions() {
+        log.info("Checking outbox for unpublished events");
         List<OutboxEvent> unpublishedEvents = outboxRepository.findByIsPublishedFalse();
         if(unpublishedEvents.isEmpty()) {
-            // Add logging
+            log.debug("No unpublished outbox events found");
             return;
         }
 
@@ -51,6 +58,9 @@ public class RabbitmqService {
                 event.setPublishedAt(Instant.now());
                 event.setPublished(true);
                 outboxRepository.save(event);
+                log.info("Marked outbox event {} as published", event.getId());
+            } else {
+                log.warn("Skipping outbox event {} with unhandled event type {}", event.getId(), event.getEventType());
             }
         }
      }

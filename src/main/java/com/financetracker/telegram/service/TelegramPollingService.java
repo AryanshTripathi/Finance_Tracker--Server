@@ -24,12 +24,17 @@ import com.financetracker.telegram.model.TelegramMessageTransaction;
 import com.financetracker.telegram.repository.BotOffsetRepository;
 import com.financetracker.telegram.repository.TelegramLinkRepository;
 import com.financetracker.telegram.repository.TelegramMessageTransactionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class TelegramPollingService {
+    private static final Logger log = LoggerFactory.getLogger(TelegramPollingService.class);
+
     private final TelegramClient telegramClient;
     private final UserRepository userRepository;
     private final BotOffsetRepository botOffsetRepository;
@@ -37,6 +42,7 @@ public class TelegramPollingService {
     private final TransactionRepository transactionRepository;
     private final CategoryRepository categoryRepository;
     private final TelegramMessageTransactionRepository telegramMessageTransactionRepository;
+    private final TransactionTemplate transactionTemplate;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -53,7 +59,8 @@ public class TelegramPollingService {
                                   TelegramLinkRepository telegramLinkRepository,
                                   TransactionRepository transactionRepository,
                                   CategoryRepository categoryRepository,
-                                  TelegramMessageTransactionRepository telegramMessageTransactionRepository) {
+                                  TelegramMessageTransactionRepository telegramMessageTransactionRepository,
+                                  TransactionTemplate transactionTemplate) {
         this.telegramClient = telegramClient;
         this.userRepository = userRepository;
         this.botOffsetRepository = botOffsetRepository;
@@ -61,9 +68,11 @@ public class TelegramPollingService {
         this.transactionRepository = transactionRepository;
         this.categoryRepository = categoryRepository;
         this.telegramMessageTransactionRepository = telegramMessageTransactionRepository;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public boolean handleTelegramConnection(UUID userId, TelegramLinkRequest linkRequest) {
+        log.info("Handling telegram connection request for user {}", userId);
         User user = userRepository.findById(userId).orElseThrow(() -> new UserNotRegisteredException("User not found"));
         TelegramLink link = telegramLinkRepository.findByCode(linkRequest.code())
                 .orElseThrow(CodeInvalidException::new);
@@ -86,17 +95,18 @@ public class TelegramPollingService {
 
     @Scheduled(fixedDelay = 5000L)
     private void pollTelegramMessage() {
+        log.info("Polling telegram for new updates");
         BotOffset offsetRecord = botOffsetRepository.findFirstByOrderByCreatedAtDesc().orElse(new BotOffset(1L));
         Long offset = offsetRecord.getLastOffset();
 
         TelegramUpdateResponse updates = telegramClient.getUpdate(offset);
 
         if(!updates.ok()) {
-            // ADD LOGGING
+            log.warn("Telegram getUpdates returned a not-ok response: {}", updates);
             return;
         }
         if(updates.result().isEmpty()) {
-            // ADD LOGGING
+            log.debug("No new telegram updates since offset {}", offset);
             return;
         }
 
@@ -107,6 +117,7 @@ public class TelegramPollingService {
 
     @RabbitListener(queues = RabbitmqConfig.GMAIL_INGESTED_QUEUE)
     public void pollRabbitMqMessage(TransactionIngestedEvent event) {
+        log.info("Received transaction ingested event: {}", event);
         UUID userId = event.userId();
         UUID transactionId = event.transactionId();
         User user = userRepository.findById(userId).orElseThrow(UserNotRegisteredException::new);
@@ -114,6 +125,7 @@ public class TelegramPollingService {
         if(chatId == null) {
             // throw new UserNotLinkedException();
             // Throwing was causing rabbitmq to retry 3 times without ever succeeding, preventing it
+            log.warn("User {} is not linked to telegram yet; skipping categorization message for transaction {}", userId, transactionId);
             return;
         }
         List<Category> categories = categoryRepository.findByUserIdOrIsDefaultTrue(userId);
@@ -134,6 +146,7 @@ public class TelegramPollingService {
     /// If the update is a callback query then just update the category of the corresponding transaction
     /// @param updates: Latest updates from the last updated offset
     private Long handleBotUpdate(TelegramUpdateResponse updates) {
+        log.info("Handling {} telegram update(s)", updates.result().size());
         long maxUpdateOffset = 0L;
         for(TelegramUpdateResponse.Result result : updates.result()) {
             maxUpdateOffset = Math.max(maxUpdateOffset, result.updateId());
@@ -146,13 +159,15 @@ public class TelegramPollingService {
                 } else {
                     handleMessageResponse(result.message());
                 }
+            } else {
+                log.warn("Received malformed or non-text telegram update: {}", result);
             }
-            // TODO: Add logging for malformed or non-text input
         }
         return maxUpdateOffset + 1;
     }
 
     private void handleCallbackQueryResponse(TelegramUpdateResponse.CallbackQuery callbackQuery) {
+        log.info("Handling callback query {}", callbackQuery.data());
         String[] callbackData = callbackQuery.data().split(":");
         String encodedTransactionId = callbackData[1];
         String encodedCategoryId = callbackData[2];
@@ -161,13 +176,13 @@ public class TelegramPollingService {
 
         boolean isCategoryIdValid = categoryRepository.existsById(categoryId);
         if(!isCategoryIdValid) {
-            // TODO: ADD LOGGING
+            log.warn("Callback query referenced unknown category {}", categoryId);
             return;
         }
 
         Optional<Transaction> selectedPossibleTransaction = transactionRepository.findById(transactionId);
         if(selectedPossibleTransaction.isEmpty()) {
-            // TODO: ADD LOGGING
+            log.warn("Callback query referenced unknown transaction {}", transactionId);
             return;
         }
 
@@ -175,7 +190,7 @@ public class TelegramPollingService {
         if(selectedTransaction.getCategorizationStatus().equals(Transaction.CategorizationStatus.CATEGORIZED)) {
             TelegramMessageResponse res = telegramClient.sendMessage(callbackQuery.message().chat().id(), UPDATE_NOT_ALLOWED_MSG, null);
             if(!res.ok()) {
-                // TODO: ADD LOGGING
+                log.warn("Failed to notify user that transaction {} is already categorized: {}", transactionId, res);
             }
             return;
         }
@@ -183,11 +198,13 @@ public class TelegramPollingService {
         selectedTransaction.setCategorizationStatus(Transaction.CategorizationStatus.CATEGORIZED);
         selectedTransaction.setCategoryId(categoryId);
         transactionRepository.save(selectedTransaction);
+        log.info("Transaction {} categorized as {} via callback query", transactionId, categoryId);
     }
 
     /// Message must be reply to the original message
     /// New category should be wrapped in '()', must be unique and alphanumeric
     private void handleMessageResponse(TelegramUpdateResponse.MessageDetails messageDetails) {
+        log.info("Handling message response in chat {}", messageDetails.chat().id());
         // Validate the message replies to a particular message
         if(messageDetails.replyToMessage() == null) {
             return;
@@ -202,7 +219,7 @@ public class TelegramPollingService {
                 );
         if (messageTransactionRecord.isEmpty()) {
             // Replied-To Message not a transaction categorization message
-            // ADD LOGGING;
+            log.debug("Reply to message {} in chat {} is not a known categorization prompt", messageId, chatId);
             return;
         }
         Optional<User> userDetails = userRepository.findByTelegramChatId(chatId);
@@ -234,7 +251,7 @@ public class TelegramPollingService {
             // TODO: Send a message telling user that transaction is already categorized, further update is allowed in app
             TelegramMessageResponse res = telegramClient.sendMessage(messageDetails.chat().id(), UPDATE_NOT_ALLOWED_MSG, null);
             if(!res.ok()) {
-                // ADD LOGGING
+                log.warn("Failed to notify user that transaction {} is already categorized: {}", transaction.getId(), res);
             }
             return;
         }
@@ -250,13 +267,16 @@ public class TelegramPollingService {
         transaction.setCategoryId(savedCategory.getId());
         transaction.setCategorizationStatus(Transaction.CategorizationStatus.CATEGORIZED);
         transactionRepository.save(transaction);
+        log.info("Transaction {} categorized as new category {} via reply", transaction.getId(), savedCategory.getId());
     }
 
     private void handleNewChatInit(TelegramUpdateResponse.MessageDetails messageDetails) {
+        log.info("Handling new chat init for chat {}", messageDetails.chat().id());
         Long chat_id = messageDetails.chat().id();
         boolean isExistingUser = userRepository.existsByTelegramChatId(chat_id);
         if(isExistingUser) {
             // Reply with a message with existing user
+            log.debug("Chat {} already belongs to an existing user", chat_id);
             return;
         }
 
@@ -271,29 +291,40 @@ public class TelegramPollingService {
 
         String message = START_MSG + "\n" + code;
         TelegramMessageResponse sendMessageResponse = telegramClient.sendMessage(chat_id, message, null);
-        // TODO: Add logging
+        if(!sendMessageResponse.ok()) {
+            log.warn("Failed to send link code to chat {}: {}", chat_id, sendMessageResponse);
+        } else {
+            log.info("Sent telegram link code to new chat {}", chat_id);
+        }
     }
 
     private void sendCategorizationMessage(UUID userId, Long chatId, Transaction transaction) {
+        log.info("Sending categorization message to chat {} for transaction {}", chatId, transaction.getId());
         List<Category> categories = categoryRepository.findByUserIdOrIsDefaultTrue(userId);
         TelegramMessageRequest messageRequest = generateNewCategorizationMessage(chatId, transaction, categories);
         TelegramMessageResponse messageSendResponse = telegramClient.sendMessage(messageRequest);
         if(!messageSendResponse.ok()) {
-            throw new TelegramSendMessageException();
+            log.warn("Telegram rejected categorization message for transaction {}: {}", transaction.getId(), messageSendResponse);
+
         }
 
         Long messageId = messageSendResponse.result().messageId();
-        transaction.setCategorizationStatus(Transaction.CategorizationStatus.NOTIFIED);
-        transactionRepository.save(transaction);
 
-        TelegramMessageTransaction record = new TelegramMessageTransaction(chatId, messageId, transaction.getId());
-        telegramMessageTransactionRepository.save(record);
+        transactionTemplate.executeWithoutResult(status -> {
+            transaction.setCategorizationStatus(Transaction.CategorizationStatus.NOTIFIED);
+            transactionRepository.save(transaction);
+
+            TelegramMessageTransaction record = new TelegramMessageTransaction(chatId, messageId, transaction.getId());
+            telegramMessageTransactionRepository.save(record);
+        });
+        log.info("Transaction {} marked as NOTIFIED via message {} in chat {}", transaction.getId(), messageId, chatId);
     }
 
     private void backfillPendingTransactions(UUID userId, Long chatId) {
         List<Transaction> pendingTractions = transactionRepository.findByUserIdAndCategorizationStatus(
                 userId, Transaction.CategorizationStatus.UNCATEGORIZED
         );
+        log.info("Backfilling {} pending categorization message(s) for user {}", pendingTractions.size(), userId);
 
         for(Transaction transaction : pendingTractions) {
             sendCategorizationMessage(userId, chatId, transaction);
@@ -301,11 +332,13 @@ public class TelegramPollingService {
     }
 
     private String generateCode() {
+        log.info("Generating new telegram link code");
         int number = RANDOM.nextInt(900_000) + 100_000; // 100000..999999
         return String.valueOf(number);
     }
 
     private TelegramMessageRequest generateNewCategorizationMessage(Long chatId, Transaction transaction, List<Category> existingCategories) {
+        log.info("Generating categorization message for transaction {} in chat {}", transaction.getId(), chatId);
         String type = (List.of("INCOME", "REFUND").contains(transaction.getType().toString())) ? "CREDIT 🟢" : "DEBIT 🔴";
 
         String textMessage = """
@@ -325,6 +358,7 @@ public class TelegramPollingService {
     /// Passing UUID directly into InlineKeyboard was exceeding telegram's 64 byte limit.
     /// So we used Base64 encoding on UUID to ensure data is within limit
     private InlineKeyboardMarkup buildCategoryButtons(UUID transactionId, List<Category> categories) {
+         log.info("Building {} category button(s) for transaction {}", categories.size(), transactionId);
          List<InlineKeyboardMarkup.InlineKeyboardButton> categoryButtons = categories.stream()
                 .map(category ->
                         new InlineKeyboardMarkup.InlineKeyboardButton(
@@ -337,6 +371,7 @@ public class TelegramPollingService {
     }
 
     private static <T> List<List<T>> chunk(List<T> items, int size) {
+        log.info("Chunking {} item(s) into rows of {}", items.size(), size);
         List<List<T>> rows = new ArrayList<>();
         for (int i = 0; i < items.size(); i += size) {
             rows.add(items.subList(i, Math.min(i + size, items.size())));
@@ -346,6 +381,7 @@ public class TelegramPollingService {
 
     // Encode: UUID -> compact string
     private static String compactUuid(UUID uuid) {
+        log.info("Compacting uuid {}", uuid);
         ByteBuffer buffer = ByteBuffer.allocate(16);
         buffer.putLong(uuid.getMostSignificantBits());
         buffer.putLong(uuid.getLeastSignificantBits());
@@ -354,6 +390,7 @@ public class TelegramPollingService {
 
     // Decode: compact string -> UUID
     private static UUID decompactUuid(String compact) {
+        log.info("Decompacting uuid string {}", compact);
         byte[] bytes = Base64.getUrlDecoder().decode(compact);
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         long mostSigBits = buffer.getLong();
@@ -362,6 +399,7 @@ public class TelegramPollingService {
     }
 
     private boolean isNewCategoryMessageValid(String message) {
+        log.info("Validating new category message: {}", message);
         if(message.length() <= 2) {
             return false;
         }
