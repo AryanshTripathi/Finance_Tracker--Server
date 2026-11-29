@@ -11,8 +11,10 @@ import com.financetracker.gmail.dto.GmailMessageResponse;
 import com.financetracker.parser.EmailContentRecord;
 import com.financetracker.parser.ParsedTransactionRecord;
 import com.financetracker.parser.TransactionEmailParser;
-import org.springframework.boot.jackson.autoconfigure.JacksonProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -26,6 +28,8 @@ import java.util.UUID;
 
 @Component
 public class GmailProcessorService {
+    private static final Logger log = LoggerFactory.getLogger(GmailProcessorService.class);
+
     private final GmailClient gmailClient;
     private final TransactionEmailParser transactionEmailParser;
     private final TransactionRepository transactionRepository;
@@ -47,10 +51,13 @@ public class GmailProcessorService {
     }
 
     public void process(UUID userId, String accessToken, GmailMessageRef messageRef) {
+        log.info("Processing gmail message {} for user {} with default telegram notification", messageRef.id(), userId);
         process(userId, accessToken, messageRef, true);
     }
 
+    @Transactional
     public void process(UUID userId, String accessToken, GmailMessageRef messageRef, boolean sendTelegramMessage) {
+        log.info("Processing gmail message {} for user {} (sendTelegramMessage={})", messageRef.id(), userId, sendTelegramMessage);
         GmailMessageResponse message  = gmailClient.getMessage(accessToken, messageRef.id());
 
         String sender = extractHeader(message, "From");
@@ -66,26 +73,29 @@ public class GmailProcessorService {
         );
 
         Optional<ParsedTransactionRecord> parsedTransactionDetails =  transactionEmailParser.parse(emailContentRecord);
-        System.out.println(parsedTransactionDetails);
+        log.info("Parsed transaction details for message {}: {}", messageRef.id(), parsedTransactionDetails);
 
         if(parsedTransactionDetails.isPresent()) {
-            // Create a new transaction record
-            // Publish it to rabbitmq
             Transaction transaction = buildTransaction(userId, parsedTransactionDetails.get());
             Transaction savedTransaction = transactionRepository.save(transaction);
+            log.info("Saved transaction {} for user {} from gmail message {}", savedTransaction.getId(), userId, messageRef.id());
+
             TransactionIngestedEvent event = new TransactionIngestedEvent(userId, savedTransaction.getId());
             OutboxEvent outboxRecord = new OutboxEvent();
             outboxRecord.setEventType("GMAIL_TRANSACTION_INGESTED");
             outboxRecord.setPublished(false);
             outboxRecord.setPayload(objectMapper.writeValueAsString(event));
             outboxRepository.save(outboxRecord);
+            log.info("Created outbox event for transaction {}", savedTransaction.getId());
         } else {
-            // Add some logging + Add for retry
+            log.warn("Could not parse a transaction out of gmail message {} for user {}; skipping", messageRef.id(), userId);
+            // TODO: Add for retry
         }
 
     }
 
     private String extractHeader(GmailMessageResponse message, String headerName) {
+        log.info("Extracting header {} from gmail message", headerName);
         return message.payload().headers().stream()
                 .filter(h -> h.name().equalsIgnoreCase(headerName))
                 .map(GmailMessageResponse.Header::value)
@@ -94,6 +104,7 @@ public class GmailProcessorService {
     }
 
     private String extractBody(GmailMessageResponse message) {
+        log.info("Extracting body from gmail message");
         GmailMessageResponse.MessagePart payload = message.payload();
         if (payload.body() != null && payload.body().data() != null) {
             return decodeBase64Url(payload.body().data());
@@ -103,6 +114,7 @@ public class GmailProcessorService {
     }
 
     private String extractBodyFromParts(List<GmailMessageResponse.MessagePart> parts) {
+        log.info("Extracting body from {} message parts", parts == null ? 0 : parts.size());
         if (parts == null) return null;
 
         String htmlBody = findPartByMimeType(parts, "text/html");
@@ -121,6 +133,7 @@ public class GmailProcessorService {
     }
 
     private String findPartByMimeType(List<GmailMessageResponse.MessagePart> parts, String mimeType) {
+        log.info("Looking for message part with mime type {}", mimeType);
         for (GmailMessageResponse.MessagePart part : parts) {
             if (mimeType.equals(part.mimeType()) && part.body() != null && part.body().data() != null) {
                 return decodeBase64Url(part.body().data());
@@ -130,10 +143,12 @@ public class GmailProcessorService {
     }
 
     private String decodeBase64Url(String data) {
+        log.info("Decoding base64url encoded message part");
         return new String(Base64.getUrlDecoder().decode(data), StandardCharsets.UTF_8);
     }
 
     private Transaction buildTransaction(UUID userId, ParsedTransactionRecord details) {
+        log.info("Building transaction for user {} from parsed details {}", userId, details);
         Transaction transaction = new Transaction();
         transaction.setUserId(userId);
         transaction.setAmount(details.amount());

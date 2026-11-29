@@ -6,6 +6,8 @@ import com.financetracker.gmail.model.GmailSyncState;
 import com.financetracker.gmail.model.OAuthToken;
 import com.financetracker.gmail.repository.GmailSyncStateRepository;
 import com.financetracker.gmail.repository.OAuthTokenRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +23,8 @@ public class GmailHandlerService {
     private final GmailClient gmailClient;
     private final GmailProcessorService messageProcessor;
 
+    private static final Logger logger = LoggerFactory.getLogger(GmailHandlerService.class);
+
     GmailHandlerService(
             OAuthTokenRepository oAuthTokenRepository,
             GmailSyncStateRepository gmailSyncStateRepository,
@@ -35,6 +39,7 @@ public class GmailHandlerService {
     }
 
     public void fetchGmailInRange(UUID userId, Instant from, Instant to, boolean sendTelegramMessage) {
+        logger.info("fetchGmailInRange: Fetching gmails of given range");
         OAuthToken account = oAuthTokenRepository.findByUserId(userId)
                 .orElseThrow(() -> new IllegalStateException("Gmail not linked for User: " + userId));
         String accessToken = refreshAccessToken(account.getOAuthRefreshToken());
@@ -54,6 +59,7 @@ public class GmailHandlerService {
 
     @Scheduled(fixedDelay = 1000 * 60 * 2L)
     public void pollAllAccounts() {
+        logger.info("Polling gmail accounts to check for new mails");
         List<OAuthToken> accounts = oAuthTokenRepository.findAll();
         for(OAuthToken account : accounts) {
             try {
@@ -66,13 +72,13 @@ public class GmailHandlerService {
                     bootstrapSync(userId, accessToken, account.getCreatedAt());
                 }
             } catch (Exception e) {
-                e.printStackTrace();
-                // Add logging about the exception
+                logger.error("Exception occurred while fetching syncing mails for account {}", account, e);
             }
         }
     }
 
     private void incrementalSync(UUID userId, String accessToken, GmailSyncState syncState) {
+        logger.info("Running incremental sync for user {} from history id {}", userId, syncState.getHistoryId());
         String startHistoryId = syncState.getHistoryId();
         GmailHistoryListResponse historyListResponse = gmailClient.historyList(accessToken, startHistoryId);
         String updatedHistoryId = historyListResponse.historyId();
@@ -102,6 +108,7 @@ public class GmailHandlerService {
     }
 
     private void bootstrapSync(UUID userId, String accessToken, Instant linkedAt) {
+        logger.info("Running bootstrap sync for user {} linked at {}", userId, linkedAt);
         // FETCH THE PROFILE AND STORE THE UPPER LIMIT FOR BACKFILLING
         GmailProfileResponse profileResponse = gmailClient.getProfile(accessToken);
         Instant profileCapturedAt = Instant.now();
@@ -127,6 +134,7 @@ public class GmailHandlerService {
     }
 
     private String refreshAccessToken(String refreshToken) {
+        logger.info("Refreshing gmail access token");
         GmailTokenResponse response = gmailClient.refreshAccessToken(refreshToken);
         return response.accessToken();
     }
