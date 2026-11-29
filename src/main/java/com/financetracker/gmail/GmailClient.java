@@ -83,12 +83,17 @@ public class GmailClient {
     }
 
     public GmailHistoryListResponse historyList(String accessToken, String startHistoryId) {
-        URI uri = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/history")
+        return historyList(accessToken, startHistoryId, null);
+    }
+
+    public GmailHistoryListResponse historyList(String accessToken, String startHistoryId, String pageToken) {
+        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/history")
                 .queryParam("startHistoryId", startHistoryId)
-                .queryParam("historyTypes", "messageAdded")
-                .encode()
-                .build()
-                .toUri();
+                .queryParam("historyTypes", "messageAdded");
+        if(pageToken != null) {
+            builder.queryParam("pageToken", pageToken);
+        }
+        URI uri = builder.encode().build().toUri();
 
         return restClient.get()
                 .uri(uri)
