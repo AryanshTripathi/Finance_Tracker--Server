@@ -75,11 +75,22 @@ public class GmailProcessorService {
         Optional<ParsedTransactionRecord> parsedTransactionDetails =  transactionEmailParser.parse(emailContentRecord);
         log.info("Parsed transaction details for message {}: {}", messageRef.id(), parsedTransactionDetails);
 
-        if(parsedTransactionDetails.isPresent()) {
-            Transaction transaction = buildTransaction(userId, parsedTransactionDetails.get());
-            Transaction savedTransaction = transactionRepository.save(transaction);
-            log.info("Saved transaction {} for user {} from gmail message {}", savedTransaction.getId(), userId, messageRef.id());
+        if(parsedTransactionDetails.isEmpty()) {
+            log.warn("Could not parse a transaction out of gmail message {} for user {}; skipping", messageRef.id(), userId);
+            //TODO: Add a retry {TBD}
+            return;
+        }
 
+        if(isTransactionDuplicate(userId, parsedTransactionDetails.get())) {
+            log.warn("Transaction with External Reference Id: {} already exists for user: {}; skipping", parsedTransactionDetails.get().externalRefId(), userId);
+            return;
+        }
+
+        Transaction transaction = buildTransaction(userId, parsedTransactionDetails.get());
+        Transaction savedTransaction = transactionRepository.save(transaction);
+        log.info("Saved transaction {} for user {} from gmail message {}", savedTransaction.getId(), userId, messageRef.id());
+
+        if(sendTelegramMessage) {
             TransactionIngestedEvent event = new TransactionIngestedEvent(userId, savedTransaction.getId());
             OutboxEvent outboxRecord = new OutboxEvent();
             outboxRecord.setEventType("GMAIL_TRANSACTION_INGESTED");
@@ -87,10 +98,8 @@ public class GmailProcessorService {
             outboxRecord.setPayload(objectMapper.writeValueAsString(event));
             outboxRepository.save(outboxRecord);
             log.info("Created outbox event for transaction {}", savedTransaction.getId());
-        } else {
-            log.warn("Could not parse a transaction out of gmail message {} for user {}; skipping", messageRef.id(), userId);
-            // TODO: Add for retry
         }
+
 
     }
 
@@ -164,5 +173,10 @@ public class GmailProcessorService {
         transaction.setTransactionTimestamp(zonedTransactionDate.toOffsetDateTime());
 
         return transaction;
+    }
+
+    private boolean isTransactionDuplicate(UUID userId, ParsedTransactionRecord parsedTransactionRecord) {
+        String externalRefId = parsedTransactionRecord.externalRefId();
+        return externalRefId != null && transactionRepository.existsByExternalRefIdAndUserId(externalRefId, userId);
     }
 }

@@ -8,4 +8,5 @@ import java.util.UUID;
 
 public interface TransactionRepository extends JpaRepository<Transaction, UUID> {
     List<Transaction> findByUserIdAndCategorizationStatus(UUID userId, Transaction.CategorizationStatus categorizationStatus);
+    boolean existsByExternalRefIdAndUserId(String externalRefId, UUID userId);
 }
