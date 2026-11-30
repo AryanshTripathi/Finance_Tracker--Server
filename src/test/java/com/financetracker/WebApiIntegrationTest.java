@@ -94,6 +94,40 @@ class WebApiIntegrationTest {
         userB = userRepository.findByEmail("bob-" + suffix + "@example.com").orElseThrow().getId();
     }
 
+    // ---------------------------------------------------------------- CORS
+
+    @Test
+    void corsPreflightFromDashboardOriginIsAllowedWithoutAuth() throws Exception {
+        mvc.perform(options("/transactions")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PATCH")
+                        .header("Access-Control-Request-Headers", "authorization,content-type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Allow-Methods", containsString("PATCH")))
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("authorization")));
+    }
+
+    @Test
+    void corsHeadersOnActualAndUnauthorizedResponses() throws Exception {
+        mvc.perform(as(tokenA, get("/me")).header("Origin", "http://localhost:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+        // The client must be able to read a 401 cross-origin to know the session expired.
+        mvc.perform(get("/me").header("Origin", "http://localhost:5173"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+    }
+
+    @Test
+    void corsRejectsUnknownOrigin() throws Exception {
+        mvc.perform(options("/transactions")
+                        .header("Origin", "https://evil.example.com")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+    }
+
     // ---------------------------------------------------------------- auth / me
 
     @Test
