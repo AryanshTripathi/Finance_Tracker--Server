@@ -8,4 +8,5 @@ import java.util.UUID;
 
 public interface OutboxRepository extends JpaRepository<OutboxEvent, UUID> {
     List<OutboxEvent> findByIsPublishedFalse();
+    List<OutboxEvent> findByIsPublishedFalseAndEventTypeNot(String eventType);
 }
