@@ -51,7 +51,6 @@ public class GmailHandlerService {
     }
 
     public void processMailInRange(UUID userId, Instant from, Instant to, boolean sendTelegramMessage) {
-        logger.info("processMailInRange: Processing gmails of given range");
         OAuthToken account = oAuthTokenRepository.findByUserId(userId)
                 .orElseThrow(() -> new IllegalStateException("Gmail not linked for User: " + userId));
         String accessToken = refreshAccessToken(account.getOAuthRefreshToken());
@@ -59,9 +58,7 @@ public class GmailHandlerService {
         String query = "after:" + from.getEpochSecond() + " before:" + to.getEpochSecond();
         List<GmailMessageRef> messageRefs = getMessagesList(accessToken, query);
 
-        for(GmailMessageRef messageRef : messageRefs) {
-            messageProcessor.process(userId, accessToken, messageRef, sendTelegramMessage);
-        }
+        messageProcessor.process(userId, accessToken, messageRefs, sendTelegramMessage);
     }
 
     @Scheduled(fixedDelay = 1000 * 60 * 2L)
@@ -117,9 +114,7 @@ public class GmailHandlerService {
         List<GmailMessageRef> newMessages = historyResult.messages();
         String updatedHistoryId = historyResult.historyId();
 
-        for (GmailMessageRef messageRef : newMessages) {
-            messageProcessor.process(userId, accessToken, messageRef);
-        }
+        messageProcessor.process(userId, accessToken, newMessages, true);
 
         // Update historyId only after every mail is processed.
         syncState.setHistoryId(updatedHistoryId);
@@ -140,10 +135,7 @@ public class GmailHandlerService {
         String query = "after:" + linkedAt.getEpochSecond() + " before:" + profileCapturedAt.getEpochSecond();
         List<GmailMessageRef> messageRefs = getMessagesList(accessToken, query);
 
-        for(GmailMessageRef messageRef : messageRefs) {
-            messageProcessor.process(userId, accessToken, messageRef);
-        }
-
+        messageProcessor.process(userId, accessToken, messageRefs, true);
 
         // SAVE THE PROFILE
         String historyId = profileResponse.historyId();
@@ -194,7 +186,6 @@ public class GmailHandlerService {
     }
 
     private String refreshAccessToken(String refreshToken) {
-        logger.info("Refreshing gmail access token");
         GmailTokenResponse response = gmailClient.refreshAccessToken(refreshToken);
         return response.accessToken();
     }

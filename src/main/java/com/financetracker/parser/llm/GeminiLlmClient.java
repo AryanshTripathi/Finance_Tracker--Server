@@ -4,22 +4,28 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import com.financetracker.core.model.Transaction;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.*;
 
 @Component
 public class GeminiLlmClient implements LlmExtractionClient{
-    private final RestClient restClient = RestClient.builder()
-            .baseUrl("https://generativelanguage.googleapis.com")
-            .build();
+    private final RestClient restClient;
 
     private final String apiKey;
-    private final String model;
+
+    /** Primary model first, then fallbacks in the order they are tried. */
+    private final List<String> models;
     private final Logger logger = LoggerFactory.getLogger(GeminiLlmClient.class);
 
     private static final String FUNCTION_NAME = "extract_transaction";
@@ -32,28 +38,96 @@ public class GeminiLlmClient implements LlmExtractionClient{
 
     public GeminiLlmClient(
             @Value("${gemini.api-key}") String apiKey,
-            @Value("${gemini.model:gemini-2.5-flash}") String model
+            @Value("${gemini.model:gemini-3.1-flash-lite}") String model,
+            @Value("${gemini.fallback-models:}") String fallbackModels,
+            @Value("${gemini.connect-timeout:10s}") Duration connectTimeout,
+            @Value("${gemini.read-timeout:45s}") Duration readTimeout
     ) {
+        if(model.isBlank()) {
+            throw new IllegalStateException("gemini.model must be set");
+        }
+        SimpleClientHttpRequestFactory httpRequestFactory = new SimpleClientHttpRequestFactory();
+        httpRequestFactory.setConnectTimeout(connectTimeout);
+        httpRequestFactory.setReadTimeout(readTimeout);
         this.apiKey = apiKey;
-        this.model = model;
+        this.models = buildModelChain(model, fallbackModels);
+        this.restClient = RestClient.builder()
+                .baseUrl("https://generativelanguage.googleapis.com")
+                .requestFactory(httpRequestFactory)
+                .build();
+        logger.info("Gemini model chain: {}", this.models);
     }
 
+    /**
+     * Tries the primary model, then each fallback in order, until one answers.
+     * Falls back on rate limits, overload/server errors, unknown or retired models and network failures/timeouts.
+     * Auth errors (401/403) are not retried: the same key would fail on every model.
+     * If every model fails, the last error is rethrown.
+     */
     @Override
     public LlmExtractionResultRecord extract(String sender, String bodyText) {
-        GeminiResponse response = restClient.post()
-                .uri("/v1beta/models/{model}:generateContent?key={apiKey}", model, apiKey)
+        Map<String, Object> requestBody = buildRequestBody(sender, bodyText);
+        RestClientException lastFailure = null;
+
+        for (String candidateModel : models) {
+            try {
+                GeminiResponse response = callModel(candidateModel, requestBody);
+                logger.debug("LLM Raw Response from {}: {}", candidateModel, response);
+                if (lastFailure != null) {
+                    logger.info("Gemini fallback model {} answered after earlier model(s) failed", candidateModel);
+                }
+                return parseFunctionCallResult(response);
+            } catch (RestClientResponseException e) {
+                if (!shouldFallBack(e.getStatusCode())) {
+                    throw e;
+                }
+                logger.warn("Gemini model {} failed with HTTP {}; trying next model", candidateModel, e.getStatusCode().value());
+                lastFailure = e;
+            } catch (ResourceAccessException e) {
+                logger.warn("Gemini model {} unreachable or timed out ({}); trying next model", candidateModel, e.getMessage());
+                lastFailure = e;
+            }
+        }
+        logger.error("All Gemini models failed: {}", models);
+        throw lastFailure != null
+                ? lastFailure
+                : new IllegalStateException("No Gemini models configured");
+    }
+
+    private GeminiResponse callModel(String modelName, Map<String, Object> requestBody) {
+        return restClient.post()
+                .uri("/v1beta/models/{model}:generateContent", modelName)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(buildRequestBody(sender, bodyText))
+                .header("x-goog-api-key", apiKey)
+                .body(requestBody)
                 .retrieve()
                 .body(GeminiResponse.class);
-        logger.debug("LLM Raw Response: {}", response);
-        return parseFunctionCallResult(response);
+    }
+
+    private static boolean shouldFallBack(HttpStatusCode status) {
+        int code = status.value();
+        return code != 401 && code != 403;
+    }
+
+    private static List<String> buildModelChain(String primary, String fallbackModels) {
+        // To ensure order and uniqueness
+        LinkedHashSet<String> chain = new LinkedHashSet<>();
+        chain.add(primary.trim());
+
+        // Just for style, can use classic loop as well
+        Arrays.stream(fallbackModels.split(","))
+                .map(String::trim)
+                .filter(name -> !name.isEmpty())
+                .forEach(chain::add);
+
+        // To keep it read-only, nothing should change this.
+        return List.copyOf(chain);
     }
 
     private boolean validateExtractionResult(Map<String, Object> response) {
         List<String> requiredKeys = new ArrayList<>(List.of("amount"));
         for(String key : requiredKeys) {
-            if(!response.containsKey(key) && response.get(key) != null) {
+            if(!response.containsKey(key) || response.get(key) == null) {
                 return false;
             }
         }
@@ -126,6 +200,7 @@ public class GeminiLlmClient implements LlmExtractionClient{
         Map<String, Object> args = args1.get();
 
         if (!Boolean.TRUE.equals(args.get("isTransactionEmail")) || !validateExtractionResult(args)) {
+            logger.debug("Either non-transactional mail or required fields are missing from the LLM Response. Returning. Args: {}", args);
             return null;
         }
 

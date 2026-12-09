@@ -4,6 +4,7 @@ package com.financetracker.gmail;
 import com.financetracker.gmail.dto.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -11,6 +12,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.UUID;
 
@@ -19,13 +21,19 @@ public class GmailClient {
     private final String clientId;
     private final String clientSecret;
     private final String redirectUri;
-    private final RestClient restClient = RestClient.builder().build();
+    private final RestClient restClient;
     private static final String SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
     private static final String GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 
     public GmailClient(@Value("${gmail.client-id}") String clientId,
                        @Value("${gmail.client-secret}") String clientSecret,
-                       @Value("${gmail.redirect-uri}") String redirectUri) {
+                       @Value("${gmail.redirect-uri}") String redirectUri,
+                       @Value("${gmail.connect-timeout:10s}") Duration connectTimeout,
+                       @Value("${gmail.read-timeout:45s}") Duration readTimeout) {
+        SimpleClientHttpRequestFactory httpRequestFactory = new SimpleClientHttpRequestFactory();
+        httpRequestFactory.setConnectTimeout(connectTimeout);
+        httpRequestFactory.setReadTimeout(readTimeout);
+        this.restClient = RestClient.builder().requestFactory(httpRequestFactory).build();
         this.clientId = clientId;
         this.redirectUri = redirectUri;
         this.clientSecret = clientSecret;
@@ -94,10 +102,6 @@ public class GmailClient {
                 .body(GmailProfileResponse.class);
     }
 
-    public GmailHistoryListResponse historyList(String accessToken, String startHistoryId) {
-        return historyList(accessToken, startHistoryId, null);
-    }
-
     public GmailHistoryListResponse historyList(String accessToken, String startHistoryId, String pageToken) {
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(GMAIL_API_BASE + "/history")
                 .queryParam("startHistoryId", startHistoryId)
@@ -112,10 +116,6 @@ public class GmailClient {
                 .header("Authorization", "Bearer " + accessToken)
                 .retrieve()
                 .body(GmailHistoryListResponse.class);
-    }
-
-    public GmailMessageListResponse messagesList(String accessToken, String query) {
-        return messagesList(accessToken, query, null);
     }
 
     public GmailMessageListResponse messagesList(String accessToken, String query, String pageToken) {

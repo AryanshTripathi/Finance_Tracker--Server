@@ -16,6 +16,9 @@ public class RabbitmqConfig {
     public static final String GMAIL_INGESTED_QUEUE = "gmail.transactions.ingested.queue";
     public static final String GMAIL_INGESTED_ROUTING_KEY = "gmail.transaction.ingested";
 
+    public static final String GMAIL_LLM_RETRY_QUEUE = "gmail.llm.error.retry";
+    public static final String GMAIL_LLM_RETRY_ROUTING_KEY = "gmail.llm.error.retry";
+
     @Bean
     public TopicExchange transactionsExchange() {
         return new TopicExchange(TRANSACTIONS_EXCHANGE, true, false);
@@ -32,6 +35,16 @@ public class RabbitmqConfig {
                 .to(transactionsExchange())
                 .with(GMAIL_INGESTED_ROUTING_KEY);
     }
+
+//    @Bean
+//    public Queue gmailLlmRetryQueue() { return  new Queue(GMAIL_LLM_RETRY_QUEUE, true); }
+//
+//    @Bean
+//    public Binding gmailLlmRetryBinding() {
+//        return BindingBuilder.bind(gmailLlmRetryQueue())
+//                .to(transactionsExchange())
+//                .with(GMAIL_LLM_RETRY_ROUTING_KEY);
+//    }
 
     @Bean
     public MessageConverter jsonMessageConverter() {

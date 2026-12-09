@@ -1,6 +1,7 @@
 package com.financetracker.core.service;
 
 import com.financetracker.config.RabbitmqConfig;
+import com.financetracker.core.dto.LlmRetryParseEvent;
 import com.financetracker.core.dto.TransactionIngestedEvent;
 import com.financetracker.core.model.OutboxEvent;
 import com.financetracker.core.repository.OutboxRepository;
@@ -31,7 +32,7 @@ public class RabbitmqService {
         this.objectMapper = objectMapper;
     }
 
-    public void publishEvent(TransactionIngestedEvent event) {
+    public void publishNewTransactionEvent(TransactionIngestedEvent event) {
         log.info("Publishing event to exchange {} with routing key {}: {}",
                 RabbitmqConfig.TRANSACTIONS_EXCHANGE, RabbitmqConfig.GMAIL_INGESTED_ROUTING_KEY, event);
         rabbitTemplate.convertAndSend(
@@ -40,10 +41,19 @@ public class RabbitmqService {
                 event);
     }
 
+    public void publishLlmRetryEvent(LlmRetryParseEvent event) {
+        log.info("Publishing event to exchange {} with routing key {}: {}",
+                RabbitmqConfig.TRANSACTIONS_EXCHANGE, RabbitmqConfig.GMAIL_LLM_RETRY_ROUTING_KEY, event);
+        rabbitTemplate.convertAndSend(
+                RabbitmqConfig.TRANSACTIONS_EXCHANGE,
+                RabbitmqConfig.GMAIL_LLM_RETRY_ROUTING_KEY,
+                event);
+    }
+
     @Scheduled(fixedDelay = 1000 * 5L)
     public void publishIngestedTransactions() {
         log.info("Checking outbox for unpublished events");
-        List<OutboxEvent> unpublishedEvents = outboxRepository.findByIsPublishedFalse();
+        List<OutboxEvent> unpublishedEvents = outboxRepository.findByIsPublishedFalseAndEventTypeNot("LLM_ERROR_OCCURRED");
         if(unpublishedEvents.isEmpty()) {
             log.debug("No unpublished outbox events found");
             return;
@@ -54,7 +64,7 @@ public class RabbitmqService {
                 TransactionIngestedEvent eventRecord = objectMapper.readValue(
                         event.getPayload(), TransactionIngestedEvent.class
                 );
-                publishEvent(eventRecord);
+                publishNewTransactionEvent(eventRecord);
                 event.setPublishedAt(Instant.now());
                 event.setPublished(true);
                 outboxRepository.save(event);
@@ -63,5 +73,5 @@ public class RabbitmqService {
                 log.warn("Skipping outbox event {} with unhandled event type {}", event.getId(), event.getEventType());
             }
         }
-     }
+    }
 }
