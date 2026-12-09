@@ -5,12 +5,6 @@ import com.financetracker.parser.llm.LlmExtractionResultRecord;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.temporal.TemporalAccessor;
-import java.util.Locale;
 import java.util.Optional;
 
 @Service
@@ -35,12 +29,7 @@ public class TransactionEmailParser {
         }
 
         // TODO: Store user's timezone in users db and set the zone as per user
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern(extractionResult.dateFormatPattern());
-        TemporalAccessor parsed = formatter.parseBest(extractionResult.transactionDateRaw(), LocalDateTime::from, LocalDate::from);
-        LocalDateTime localDateTime = parsed instanceof LocalDateTime dt
-                ? dt
-                : ((LocalDate) parsed).atStartOfDay();
-        Instant transactionDate = localDateTime.atZone(ZoneId.of("Asia/Kolkata")).toInstant();
+        Instant transactionDate = emailDetails.receivedAt();
 
         return Optional.of(new ParsedTransactionRecord(
                 extractionResult.amount(),
