@@ -94,6 +94,22 @@ class WebApiIntegrationTest {
         userB = userRepository.findByEmail("bob-" + suffix + "@example.com").orElseThrow().getId();
     }
 
+    // ---------------------------------------------------------------- health
+
+    @Test
+    void healthEndpointsArePublicWithoutDetails() throws Exception {
+        mvc.perform(get("/actuator/health/ping"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+        // Full health is reachable anonymously: component statuses yes, details (hosts, versions) no.
+        mvc.perform(get("/actuator/health"))
+                .andExpect(jsonPath("$.status").exists())
+                .andExpect(jsonPath("$.components.db.status").exists())
+                .andExpect(jsonPath("$.components.db.details").doesNotExist());
+        // Everything else under /actuator stays protected.
+        mvc.perform(get("/actuator")).andExpect(status().isUnauthorized());
+    }
+
     // ---------------------------------------------------------------- CORS
 
     @Test
