@@ -8,8 +8,6 @@ public record LlmExtractionResultRecord(
         BigDecimal amount,
         String currency,
         String merchant,
-        String transactionDateRaw,
-        String dateFormatPattern,
         Transaction.TransactionType type,
         String externalRefId
 ) { }
